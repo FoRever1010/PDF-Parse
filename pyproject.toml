@@ -1,0 +1,8 @@
+# pyproject.toml
+[project]
+name = "pdf-parse"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+  "PyMuPDF>=1.24.0"
+]

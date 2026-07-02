@@ -1,0 +1,122 @@
+from pathlib import Path
+import hashlib
+
+import fitz  # PyMuPDF
+
+from src.core.schema import Block, Document, Page
+
+class PyMuPDFAdapter:
+    """把 PyMuPDF 的解析结果转换成统一结构化数据。"""
+
+    def parse(self, pdf_path: str | Path) -> Document:
+        path = Path(pdf_path)
+        doc_id = self._sha256(path)
+
+        pages: list[Page] = []
+        blocks: list[Block] =[]
+        reading_order = 1
+
+        # 使用fitz打开PDF文件，with语句自动关闭文件释放资源
+        with fitz.open(path) as pdf:
+            # 遍历PDF每一页，页码从1开始计数
+            for page_index, page in enumerate(pdf, start=1):
+                # 组装单页基础尺寸、旋转信息，存入页面列表
+
+                pages.append(
+                    Page(
+                        page_number=page_index,
+                        width=float(page.rect.width),
+                        height=float(page.rect.height),
+                        rotation=int(page.rotation),
+                    )
+                )
+
+                # get_text("dict") 会返回带 bbox、lines、spans 的结构化文本
+                raw_page = page.get_text("dict")
+
+                for raw_block in raw_page.get("blocks",[]):
+                    # PyMuPDF block type:
+                    # 0 = text block
+                    # 1 = image block
+                    # 第一版只处理文本块。
+                    if raw_block.get("type") != 0:
+                        continue
+
+                    text = self._extract_block_text(raw_block)
+                    if not text.strip():
+                        continue
+
+                    blocks.append(
+                        Block(
+                            block_id=f"blk_{len(blocks) + 1:06d}",
+                            page_number=page_index,
+                            type="text_block",
+                            text=text,
+                            bbox=[float(v) for v in raw_block["bbox"]],
+                            reading_order=reading_order,
+                            source="pymupdf",
+                            confidence=1.0,
+                            metadata={
+                               # 保留 PyMuPDF 原始 block 编号。
+                                "raw_block_no": raw_block.get("number"), 
+                            }
+                        )
+                    )
+                    reading_order += 1
+
+        return Document(
+            doc_id=doc_id,
+            file_name=path.name,
+            page_count=len(pages),
+            blocks=blocks,
+        )
+
+    def _extract_block_text(self, raw_block: dict) -> str:
+        """从 PyMuPDF 的 block 结构中拼出文本。
+
+        PyMuPDF 的文本层级大概是：
+        block -> lines -> spans -> text
+
+        一个 span 通常是一段字体样式相同的文本。
+        这里先把同一行的 spans 拼起来，再用换行拼接多行。
+        """
+
+        lines: list[str] = []
+
+        for line in raw_block.get("lines", []):
+            spans = line.get("spans", [])
+            line_text = "".join(span.get("text", "") for span in spans).strip()
+
+            if line_text:
+                lines.append(line_text)
+
+        return "\n".join(lines)       
+    
+    def _sha256(self, path: Path) -> str:
+        """计算文件 SHA256，作为 doc_id。
+
+        优势：基于文件真实内容生成，不受文件路径、文件名修改影响；
+        只要文件内容发生任意改动，最终生成的doc_id会同步变化，可用于校验文件是否变更。
+        """
+
+        # 初始化sha256哈希摘要对象
+        digest = hashlib.sha256()
+
+        # 二进制只读模式打开目标文件，自动管理文件句柄关闭
+        with path.open("rb") as f:
+
+        # 分块循环读取文件，流式计算哈希，适配超大文件，控制内存占用
+            while True:
+                # 单次读取1MB数据块
+                chunk = f.read(1024 * 1024)
+                # 读取到空字节流，说明文件全部读取完成，终止循环
+                if not chunk:
+                    break
+
+                # 将分段文件内容更新进哈希对象，持续累加计算摘要
+                digest.update(chunk)
+    
+        # hexdigest() 将二进制摘要转为十六进制字符串，拼接算法标识后返回doc_id
+        return f"sha256:{digest.hexdigest()}"
+
+   
