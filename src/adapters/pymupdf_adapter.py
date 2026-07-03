@@ -68,6 +68,7 @@ class PyMuPDFAdapter:
             doc_id=doc_id,
             file_name=path.name,
             page_count=len(pages),
+            pages=pages,
             blocks=blocks,
         )
 

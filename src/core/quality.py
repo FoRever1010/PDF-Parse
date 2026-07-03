@@ -16,4 +16,4 @@ def apply_base_quality(document: Document) -> Document:
             }
         )
 
-        return document
+    return document
