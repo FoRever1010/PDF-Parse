@@ -8,13 +8,18 @@ from src.core.schema import Block, Document, Page
 class PyMuPDFAdapter:
     """把 PyMuPDF 的解析结果转换成统一结构化数据。"""
 
-    def parse(self, pdf_path: str | Path) -> Document:
+    def parse(self, pdf_path: str | Path, image_output_dir: str | Path | None = None) -> Document:
         path = Path(pdf_path)
         doc_id = self._sha256(path)
 
         pages: list[Page] = []
         blocks: list[Block] =[]
         reading_order = 1
+        image_dir = None
+
+        if image_output_dir is not None:
+            image_dir = Path(image_output_dir)
+            image_dir.mkdir(parents=True,exist_ok=True)
 
         # 使用fitz打开PDF文件，with语句自动关闭文件释放资源
         with fitz.open(path) as pdf:
@@ -34,36 +39,75 @@ class PyMuPDFAdapter:
                 # get_text("dict") 会返回带 bbox、lines、spans 的结构化文本
                 raw_page = page.get_text("dict")
 
+                image_index = 1
+
                 for raw_block in raw_page.get("blocks",[]):
-                    # PyMuPDF block type:
-                    # 0 = text block
-                    # 1 = image block
-                    # 第一版只处理文本块。
-                    if raw_block.get("type") != 0:
-                        continue
 
-                    text = self._extract_block_text(raw_block)
-                    if not text.strip():
-                        continue
+                    block_type = raw_block.get("type")
 
-                    blocks.append(
-                        Block(
-                            block_id=f"blk_{len(blocks) + 1:06d}",
-                            page_number=page_index,
-                            type="text_block",
-                            text=text,
-                            bbox=[float(v) for v in raw_block["bbox"]],
-                            reading_order=reading_order,
-                            source="pymupdf",
-                            confidence=1.0,
-                            metadata={
-                               # 保留 PyMuPDF 原始 block 编号。
-                                "raw_block_no": raw_block.get("number"), 
-                            }
+                    if block_type == 0:
+                        text = self._extract_block_text(raw_block)
+
+                        if not text.strip():
+                            continue                    
+
+                        blocks.append(
+                            Block(
+                                block_id=f"blk_{len(blocks) + 1:06d}",
+                                page_number=page_index,
+                                type="text_block",
+                                text=text,
+                                bbox=[float(v) for v in raw_block["bbox"]],
+                                reading_order=reading_order,
+                                source="pymupdf",
+                                confidence=1.0,
+                                metadata={
+                                    "raw_block_no": raw_block.get("number"),
+                                    "line_count": len(raw_block.get("lines", [])),
+                                    "char_count": len(text),
+                                },
+                            )
                         )
-                    )
-                    reading_order += 1
 
+                        reading_order += 1
+
+                    elif block_type == 1:
+                        bbox = [float(v) for v in raw_block["bbox"]]
+                        # float(v)  把每个遍历到的 v 强制转换成浮点数
+
+                        asset_path = None
+
+                        if image_dir is not None:
+                            file_name = f"page_{page_index:03d}_img_{image_index:03d}.png"
+                            file_path = image_dir / file_name
+
+                            self._save_image_crop(page, bbox, file_path)
+
+                            # 这里写相对输出目录的路径，方便 document.md 引用。
+                            asset_path = f"assets/images/{file_name}"
+
+                        blocks.append(
+                            Block(
+
+                                block_id = f"blk_{len(blocks) + 1:06d}",
+                                page_number = page_index,
+                                type = "image",
+                                text = "",
+                                bbox = bbox,
+                                reading_order= reading_order,
+                                source="pymupdf",
+                                confidence=1.0,
+                                metadata={
+                                    "raw_block_no": raw_block.get("number"),
+                                    "asset_path": asset_path,
+                                },
+                            )
+                        )
+
+                        image_index += 1
+                        reading_order += 1
+
+        
         return Document(
             doc_id=doc_id,
             file_name=path.name,
@@ -120,4 +164,26 @@ class PyMuPDFAdapter:
         # hexdigest() 将二进制摘要转为十六进制字符串，拼接算法标识后返回doc_id
         return f"sha256:{digest.hexdigest()}"
 
-   
+    def _save_image_crop(self, page, bbox: list[float], output_path: Path) -> None:
+        """按 bbox 从页面截图中裁剪图片区域。
+
+        这不是提取 PDF 原始内嵌图片，而是把页面对应区域渲染成 PNG。
+        第一版用这个方式更直观，后面再补原始图片提取。
+        """
+
+        rect = fitz.Rect(bbox)
+
+        # 2 倍缩放，导出的图片会比默认更清晰一些。
+        matrix = fitz.Matrix(2, 2)
+
+        pix = page.get_pixmap(
+            matrix=matrix,
+            clip=rect,
+            alpha=False,
+        )
+
+        # alpha=False：生成RGB 三通道图片，无透明通道，普通白底，常规截图、OCR 识别都用这个；
+        # alpha=True：生成 RGBA 四通道，带透明背景，适合叠加合成图片；
+        # PDF 页面默认白色底色，不需要透明，所以一般设 False 节省内存。
+        
+        pix.save(str(output_path))

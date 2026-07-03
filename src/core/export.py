@@ -72,11 +72,25 @@ def export_markdown(document: Document, output_path: Path) -> None:
     )
 
     for block in sorted_blocks:
+
         if block.page_number != current_page:
             current_page = block.page_number
             parts.append(f"## Page {current_page}")
 
-        parts.append(block.text)
+        if block.type == "txet_block":
+            parts.append(block.text)
+        
+        elif block.type == "image":
+            # 安全获取图片资源路径，默认值 None
+            # dict.get() 的规则是：
+            # 字典.get(key, 默认值)
+            asset_path = block.metadata.get("asset_path")
+            if asset_path:
+                # 存在资源路径，生成标准md图片标签                
+                parts.append(f"![image]({asset_path})")
+            else:
+                # 无资源路径，使用占位符
+                parts.append("[image]")
 
     markdown = "\n\n".join(parts).strip() + "\n"
     # 1. 将各个文本片段用两段换行符分隔拼接成完整markdown文本
@@ -85,8 +99,3 @@ def export_markdown(document: Document, output_path: Path) -> None:
     # 末尾拼接一个换行，保证文件末尾以换行结尾，符合通用文本规范
 
     output_path.write_text(markdown, encoding="utf-8")
-
-
-
-
-
